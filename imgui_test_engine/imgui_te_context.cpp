@@ -2085,7 +2085,7 @@ void    ImGuiTestContext::MouseMove(ImGuiTestRef ref, ImGuiTestOpFlags flags)
             if (!(window->Flags & ImGuiWindowFlags_NoResize) && !(flags & ImGuiTestOpFlags_IsSecondAttempt))
             {
                 bool is_hovering_resize_corner = false;
-                for (int n = 0; n < 2; n++)
+                for (int n = 0; n < 4; n++)
                     is_hovering_resize_corner |= (hovered_id == ImGui::GetWindowResizeCornerID(window, n));
                 if (is_hovering_resize_corner)
                 {
@@ -4252,7 +4252,7 @@ void    ImGuiTestContext::WindowResize(ImGuiTestRef ref, ImVec2 size)
     // Aim at resize border or resize corner
     ImGuiID border_x2 = ImGui::GetWindowResizeBorderID(window, ImGuiDir_Right);
     ImGuiID border_y2 = ImGui::GetWindowResizeBorderID(window, ImGuiDir_Down);
-    ImGuiID resize_br = ImGui::GetWindowResizeCornerID(window, 0);
+    ImGuiID resize_br = ImGui::GetWindowResizeCornerID(window, IMGUI_VERSION_NUM >= 19311 ? 3 : 0);
     ImGuiID id;
     if ((size.x == 0.0f || ImAbs(size.x - window->Size.x) < 0.0001f) && ItemExists(border_y2))
         id = border_y2;

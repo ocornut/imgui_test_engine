@@ -1150,7 +1150,7 @@ void RegisterTests_Table(ImGuiTestEngine* e)
             ImGuiTable* table = ImGui::TableFindByID(ctx->GetID("table2"));
             ctx->WindowResize("", ImVec2(800, 200));
             //IM_CHECK_GT(table->Columns[1].WidthGiven, ImGui::CalcTextSize(very_long_text).x);
-            ctx->ItemDoubleClick(ImGui::GetWindowResizeCornerID(ctx->GetWindowByRef(""), 0));
+            ctx->ItemDoubleClick(ImGui::GetWindowResizeCornerID(ctx->GetWindowByRef(""), IMGUI_VERSION_NUM >= 19311 ? 3 : 0));
             IM_CHECK_GE(table->Columns[1].WidthGiven, ImGui::CalcTextSize(very_long_text).x); // FIXME-TESTS: This will fail if host viewport is too small to host table
         }
 #endif

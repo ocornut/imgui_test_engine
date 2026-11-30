@@ -5,6 +5,9 @@ CHANGELOG
    Those changes are not all listed here.
 ** For a while this is going to ONLY INCLUDE BREAKING CHANGES.
 
+2026/11/30:
+- TestEngine: fixes for reaching corner resizing grips (changes in 1.93.2).
+
 2026/11/18:
 - TestEngine: CaptureTool: fixed a crash when closing viewports hosting a dock hierarchy.
 

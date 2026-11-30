@@ -1543,7 +1543,7 @@ void RegisterTests_Nav(ImGuiTestEngine* e)
         // Test focus loss + restore by clicking on resize grip
 #if IMGUI_VERSION_NUM >= 19098
         ImGuiWindow* window = ctx->GetWindowByRef("//Test Window");
-        ctx->ItemClick(ImGui::GetWindowResizeCornerID(window, 0));
+        ctx->ItemClick(ImGui::GetWindowResizeCornerID(window, IMGUI_VERSION_NUM >= 19311 ? 3 : 0));
         IM_CHECK_EQ(g.NavId, ctx->GetID("//$FOCUSED/Child 3B Button 2"));
 #endif
 

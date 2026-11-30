@@ -581,7 +581,7 @@ void RegisterTests_Window(ImGuiTestEngine* e)
         ctx->SetRef("Test Window");
         ImGuiWindow* window = ctx->GetWindowByRef("");
         IM_CHECK(window != NULL);
-        ctx->ItemDoubleClick(ImGui::GetWindowResizeCornerID(window, 0)); // Same as "ctx->WindowResize("", { 0.0f, 0.0f });" but more explicit.
+        ctx->ItemDoubleClick(ImGui::GetWindowResizeCornerID(window, IMGUI_VERSION_NUM >= 19311 ? 3 : 0)); // Same as "ctx->WindowResize("", { 0.0f, 0.0f });" but more explicit.
         IM_CHECK_EQ(window->ScrollbarX, false);
         IM_CHECK_EQ(window->ScrollbarY, false);
         ImVec2 size_autofit_both = window->Size;
@@ -596,7 +596,7 @@ void RegisterTests_Window(ImGuiTestEngine* e)
 #endif
         IM_CHECK_EQ(window->ScrollbarX, false);
         IM_CHECK_EQ(window->ScrollbarY, true);
-        ctx->ItemDoubleClick(ImGui::GetWindowResizeCornerID(window, 0));
+        ctx->ItemDoubleClick(ImGui::GetWindowResizeCornerID(window, IMGUI_VERSION_NUM >= 19311 ? 3 : 0));
         IM_CHECK_EQ(window->Size, size_autofit_both);
     };
 
