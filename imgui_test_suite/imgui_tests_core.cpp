@@ -532,14 +532,24 @@ void RegisterTests_Window(ImGuiTestEngine* e)
     {
         ImGui::GetIO().ConfigWindowsResizeFromEdges = true;
         ImGuiWindow* window = ctx->GetWindowByRef("Test Window");
-        for (int axis = 0; axis < 2; axis++)
+        struct TestCase { ImVec2 GrabPos; ImVec2 Pivot; };
+        const TestCase test_cases[] =
         {
-            ImGui::SetWindowPos(window, ImGui::GetMainViewport()->Pos + ImVec2(100, 100));
+            { ImVec2(0, 0.5f), ImVec2(1, 0) }, // Left
+            { ImVec2(1, 0.5f), ImVec2(0, 0) }, // Right
+            { ImVec2(0.5f, 0), ImVec2(0, 1) }, // Top
+            { ImVec2(0.5f, 1), ImVec2(0, 0) }, // Bottom
+        };
+        for (const TestCase& test_case : test_cases)
+        {
+            const ImVec2 initial_pos = ImGui::GetMainViewport()->Pos + ImVec2(500, 350);
+            ImGui::SetWindowPos(window, initial_pos);
             ImGui::SetWindowSize(window, ImVec2(400, 400));
             ctx->Yield(2);
             ctx->MouseSetViewport(window);
-            ctx->MouseTeleportToPos(window->Pos + window->Size * (axis == 0 ? ImVec2(1, 0.5f) : ImVec2(0.5f, 1)));
+            ctx->MouseTeleportToPos(window->Pos + window->Size * test_case.GrabPos);
             ctx->MouseDoubleClick(0);
+            IM_CHECK_EQ(window->Pos, initial_pos + (ImVec2(400, 400) - window->Size) * test_case.Pivot);
         }
     };
 #endif
@@ -2202,6 +2212,90 @@ void RegisterTests_Window(ImGuiTestEngine* e)
         ctx->ItemClick("Set width to 200");
         IM_CHECK_EQ(child1->Size.x, 200.0f);
 #endif
+    };
+#endif
+
+#if IMGUI_VERSION_NUM >= 19311
+    // ## Test relative resizing mode. Parent scrolling must not feed back into border/corner resizing, including stationary dragging.
+    t = IM_REGISTER_TEST(e, "window", "window_child_resize_relative_mode");
+    struct ChildResizeScrollVars { int Handle = 7; };
+    t->SetVarsDataType<ChildResizeScrollVars>();
+    t->GuiFunc = [](ImGuiTestContext* ctx)
+    {
+        auto& vars = ctx->GetVars<ChildResizeScrollVars>();
+        ImGui::SetNextWindowSize(ImVec2(500, 500), ImGuiCond_Always);
+        ImGui::Begin("Test Window", NULL, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_HorizontalScrollbar);
+        ImGui::SetCursorPos(ImVec2(150, 150));
+        ImGui::SetNextWindowAllowResizeFlags(1 << vars.Handle);
+        ImGui::BeginChild("Child", ImVec2(240, 200), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX | ImGuiChildFlags_ResizeY, ImGuiWindowFlags_NoScrollbar);
+        ImGui::Dummy(ImVec2(40, 40));
+        ImGui::EndChild();
+        ImGui::SetCursorPos(ImVec2(800, 800));
+        ImGui::Dummy(ImVec2(1, 1));
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        auto& vars = ctx->GetVars<ChildResizeScrollVars>();
+        ctx->SetRef("Test Window");
+        ImGuiWindow* parent = ctx->GetWindowByRef("");
+        ImGuiWindow* child = ctx->WindowInfo("Child").Window;
+        IM_CHECK(parent && child);
+        for (int handle : { 1, 3, 7 })
+            for (int axis = 0; axis < 2; axis++)
+            {
+                if (handle != 7 && handle / 2 != axis)
+                    continue;
+                ctx->LogDebug("Handle %d, scrolling axis %d", handle, axis);
+                vars.Handle = 7; // Enable both axes for the setup resize.
+                ctx->Yield();
+                ctx->ScrollToX(parent->ID, 0.0f);
+                ctx->ScrollToY(parent->ID, 0.0f);
+                ctx->WindowResize(child->ID, ImVec2(240, 200));
+                vars.Handle = handle;
+                ctx->Yield(2);
+                ctx->MouseMove(ImGui::GetWindowResizeHandleID(child, handle));
+                ctx->MouseDown(0);
+                IM_CHECK_EQ(ImGui::GetActiveID(), ImGui::GetWindowResizeHandleID(child, handle));
+                const ImVec2 initial_size = child->Size;
+                ctx->ScrollTo(parent->ID, (ImGuiAxis)axis, 20.0f, ImGuiTestOpFlags_NoFocusWindow); // Keep the resize grip held.
+                for (int frame = 0; frame < 4; frame++)
+                {
+                    ctx->Yield();
+                    IM_CHECK_EQ(child->Size, initial_size);
+                }
+                IM_CHECK_EQ(parent->Scroll[axis], 20.0f);
+
+                // The other corner axis must still resize in either direction.
+                if (handle == 7)
+                    for (int sign : { -1, 1 })
+                    {
+                        ImVec2 delta;
+                        delta[axis ^ 1] = 20.0f * sign;
+                        const ImVec2 expected_size = child->Size + delta;
+                        ctx->MouseMoveToPos(ctx->UiContext->IO.MousePos + delta);
+                        IM_CHECK_EQ(child->Size, expected_size);
+                    }
+
+                // Moving toward the displaced handle must not resize it; moving away must resume resizing.
+                ImVec2 delta;
+                delta[axis] = -5.0f;
+                ctx->MouseMoveToPos(ctx->UiContext->IO.MousePos + delta);
+                IM_CHECK_EQ(child->Size, initial_size);
+                delta[axis] = 5.0f;
+                ctx->MouseMoveToPos(ctx->UiContext->IO.MousePos + delta);
+                IM_CHECK_EQ(child->Size, initial_size + delta);
+
+                // Explicit mouse-wheel scrolling restores absolute tracking instead of leaving a gap.
+                ctx->MouseWheel((axis == 0) ? ImVec2(1, 0) : ImVec2(0, 1));
+                IM_CHECK_EQ(parent->Scroll[axis], 0.0f);
+                for (int frame = 0; frame < 4; frame++)
+                {
+                    IM_CHECK_EQ(child->Size, initial_size);
+                    ctx->Yield();
+                }
+                ctx->MouseUp(0);
+            }
     };
 #endif
 
