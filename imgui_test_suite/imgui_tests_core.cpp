@@ -554,6 +554,342 @@ void RegisterTests_Window(ImGuiTestEngine* e)
     };
 #endif
 
+#if IMGUI_VERSION_NUM >= 19311
+    // ## SetNextWindowPos() anchors manual resizing at its pivot, only on frames where its condition is honored. (#9037, #5053)
+    struct WindowPosPivotResizeVars
+    {
+        ImVec2      Anchor = ImVec2(800, 500);
+        ImVec2      Pivot;
+        ImGuiCond   Cond = ImGuiCond_Always;
+        bool        SetPos = true;
+        int         Constraint = 0; // 0: none, 1: square, 2: steps of 7 pixels
+    };
+    struct WindowPosPivotResizeHandle
+    {
+        ImVec2      GrabPosN;
+        int         AxisMask;
+
+        bool IsPinned(const ImVec2& pivot) const
+        {
+            return ((AxisMask & 1) && GrabPosN.x == pivot.x) || ((AxisMask & 2) && GrabPosN.y == pivot.y);
+        }
+        ImVec2 CalcPos(const ImGuiWindow* window) const
+        {
+            ImVec2 mouse_pos = window->Pos + window->Size * GrabPosN;
+            if (AxisMask == 3)
+                mouse_pos += ImVec2((GrabPosN.x == 0) ? 2.0f : -2.0f, -2.0f);
+            return mouse_pos;
+        }
+    };
+    static const WindowPosPivotResizeHandle window_pos_pivot_resize_handles[] =
+    {
+        { ImVec2(0.0f, 0.5f), 1 }, { ImVec2(1.0f, 0.5f), 1 }, // Left, Right borders
+        { ImVec2(0.5f, 0.0f), 2 }, { ImVec2(0.5f, 1.0f), 2 }, // Upper, Bottom borders
+        { ImVec2(0.0f, 1.0f), 3 }, { ImVec2(1.0f, 1.0f), 3 }, // Lower-Left, Lower-Right
+    };
+    t = IM_REGISTER_TEST(e, "window", "window_size_with_pos_pivot");
+    t->SetVarsDataType<WindowPosPivotResizeVars>();
+    t->GuiFunc = [](ImGuiTestContext* ctx)
+    {
+        auto& vars = ctx->GetVars<WindowPosPivotResizeVars>();
+        if (vars.SetPos)
+            ImGui::SetNextWindowPos(vars.Anchor, vars.Cond, vars.Pivot);
+        if (vars.Constraint != 0)
+            ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, FLT_MAX), [](ImGuiSizeCallbackData* data)
+            {
+                auto& vars = *(WindowPosPivotResizeVars*)data->UserData;
+                if (vars.Constraint == 1) // Square
+                {
+                    if (data->ResizeAxisMask == 2)
+                        data->DesiredSize.x = data->DesiredSize.y;
+                    else
+                        data->DesiredSize.y = data->DesiredSize.x;
+                }
+                else // A step that doesn't align with the tested pivots.
+                {
+                    data->DesiredSize.x = ImFloor(data->DesiredSize.x / 7.0f + 0.5f) * 7.0f;
+                    data->DesiredSize.y = ImFloor(data->DesiredSize.y / 7.0f + 0.5f) * 7.0f;
+                }
+            }, &vars);
+        ImGui::Begin("Test Window", NULL, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar);
+        ImGui::Dummy(ImVec2(40, 40));
+        if (vars.SetPos && vars.Cond == ImGuiCond_Always)
+            IM_CHECK_EQ_NO_RET(ImGui::GetWindowPos(), ImTrunc(vars.Anchor - ImGui::GetWindowSize() * vars.Pivot)); // Check the resize frame itself, before the next Begin() can repair positioning.
+        ImGui::End();
+    };
+
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ImGuiContext& g = *ctx->UiContext;
+        auto& vars = ctx->GetVars<WindowPosPivotResizeVars>();
+        ImGui::GetIO().ConfigWindowsResizeFromEdges = true;
+        ImGuiWindow* window = ctx->GetWindowByRef("Test Window");
+        vars.Anchor = ImGui::GetMainViewport()->Pos + ImVec2(800, 500);
+        bool full_matrix = false;
+        //full_matrix = true; // Uncomment for the original exhaustive drag, auto-fit and rounding matrices.
+        struct TestCase
+        {
+            ImVec2      Pivot;
+            int         DragMask[2]; // Unconstrained/square. Bits index the six handles above: left, right, top, bottom, lower-left, lower-right.
+            int         AutoFitMask;
+        };
+        const TestCase test_cases[] =
+        {
+            { ImVec2(0.0f, 0.0f),   { 0x05, 0x00 }, 0x2A }, // Pinned left/top; auto-fit opposite handles.
+            { ImVec2(1.0f, 0.0f),   { 0x00, 0x20 }, 0x10 }, // Pinned corner activates adjacent border, with square constraint.
+            { ImVec2(0.0f, 1.0f),   { 0x10, 0x00 }, 0x00 }, // Fully pinned lower-left corner.
+            { ImVec2(1.0f, 1.0f),   { 0x2A, 0x00 }, 0x05 }, // Pinned right/bottom/corner; top/left auto-fit.
+            { ImVec2(0.5f, 0.5f),   { 0x3F, 0x00 }, 0x3F }, // Every handle, both directions.
+            { ImVec2(0.0f, 0.5f),   { 0x00, 0x10 }, 0x00 }, // One pinned axis with constrained resizing of the other.
+            { ImVec2(0.25f,0.75f),  { 0x00, 0x3F }, 0x00 }, // Every handle with asymmetric pivot and square constraint.
+        };
+        for (const TestCase& test_case : test_cases)
+            for (int handle_n = 0; handle_n < IM_ARRAYSIZE(window_pos_pivot_resize_handles); handle_n++)
+                for (int square = 0; square < 2; square++)
+                    for (int sign = -1; sign <= 1; sign += 2)
+                    {
+                        if (!full_matrix && (test_case.DragMask[square] & (1 << handle_n)) == 0)
+                            continue;
+                        const ImVec2& pivot = test_case.Pivot;
+                        const WindowPosPivotResizeHandle& test_data = window_pos_pivot_resize_handles[handle_n];
+                        ctx->LogDebug("## Pivot (%.2f,%.2f), handle (%.1f,%.1f), square %d, direction %d", pivot.x, pivot.y, test_data.GrabPosN.x, test_data.GrabPosN.y, square, sign);
+                        vars.Pivot = pivot;
+                        vars.Constraint = square;
+                        const ImVec2 initial_size(240, square ? 240.0f : 200.0f);
+                        ImGui::SetWindowSize(window, initial_size);
+                        ctx->Yield(2);
+                        const ImVec2 initial_pos = window->Pos;
+                        const bool pinned = test_data.IsPinned(pivot);
+                        const ImVec2 mouse_pos = test_data.CalcPos(window);
+                        ImVec2 delta, expected_size = initial_size;
+                        for (int axis = 0; axis < 2; axis++)
+                            if (test_data.AxisMask & (1 << axis))
+                            {
+                                delta[axis] = 40.0f * sign * (test_data.GrabPosN[axis] - pivot[axis]);
+                                if (!pinned)
+                                    expected_size[axis] += 40.0f * sign;
+                                else
+                                    delta[axis] = 40.0f * sign; // Attempt to drag a pinned handle, too.
+                            }
+                        if (square && !pinned)
+                            expected_size.x = expected_size.y = 240.0f + 40.0f * sign;
+                        ctx->MouseSetViewport(window);
+                        ctx->MouseMoveToPos(mouse_pos);
+                        ctx->MouseDown(0);
+                        if (pinned && ImGui::GetActiveID() != 0u)
+                        {
+                            // A disabled corner grip may be covered by its enabled adjacent border.
+                            IM_CHECK_EQ(test_data.AxisMask, 3);
+                            const int axis = (test_data.GrabPosN.x == pivot.x) ? 1 : 0;
+                            IM_CHECK_NE(test_data.GrabPosN[axis], pivot[axis]);
+                            const int border_n = axis * 2 + (int)test_data.GrabPosN[axis];
+                            IM_CHECK_EQ(ImGui::GetActiveID(), ImGui::GetWindowResizeHandleID(window, border_n));
+                            expected_size[axis] += delta[axis] / (test_data.GrabPosN[axis] - pivot[axis]);
+                            if (square)
+                                expected_size[axis ^ 1] = expected_size[axis];
+                        }
+                        else if (!pinned)
+                            IM_CHECK(ImGui::GetActiveID() != 0u);
+                        const ImVec2 expected_pos = ImTrunc(vars.Anchor - expected_size * pivot);
+                        ctx->MouseMoveToPos(mouse_pos + delta);
+                        for (int frame = 0; frame < 4; frame++)
+                        {
+                            IM_CHECK_EQ(window->Size, expected_size);
+                            IM_CHECK_EQ(window->Pos, expected_pos);
+                            if (pinned && test_data.GrabPosN.x == pivot.x)
+                                IM_CHECK_EQ(window->Pos.x + window->Size.x * pivot.x, initial_pos.x + initial_size.x * pivot.x);
+                            if (pinned && test_data.GrabPosN.y == pivot.y)
+                                IM_CHECK_EQ(window->Pos.y + window->Size.y * pivot.y, initial_pos.y + initial_size.y * pivot.y);
+                            ctx->Yield(); // Check every stationary frame to catch feedback loops.
+                        }
+                        ctx->MouseUp(0);
+                        IM_CHECK_EQ(window->Size, expected_size);
+                        IM_CHECK_EQ(window->Pos, expected_pos);
+                    }
+
+        // ## Pixel-rounded positioning must not resize a window on click or feed back into stationary dragging.
+        struct RoundingCase
+        {
+            ImVec2      Pivot;
+            int         Handle;
+            int         Constraint;
+            bool        Fractional;
+        };
+        const RoundingCase rounding_cases_default[] =
+        {
+            { ImVec2(0.50f, 0.50f), 1, 0, false }, // Odd size at center pivot: border/corner, X/Y and both sides.
+            { ImVec2(0.50f, 0.50f), 2, 0, false },
+            { ImVec2(0.50f, 0.50f), 4, 0, false },
+            { ImVec2(0.50f, 0.50f), 5, 0, false },
+            { ImVec2(0.99f, 0.50f), 1, 0, false }, // 299px regression; near-pinned edges amplify rounding errors.
+            { ImVec2(0.99f, 0.50f), 1, 0, true  },
+            { ImVec2(0.01f, 0.50f), 0, 0, true  },
+            { ImVec2(0.50f, 0.99f), 3, 0, true  },
+            { ImVec2(0.50f, 0.01f), 2, 0, true  },
+            { ImVec2(0.25f, 0.75f), 0, 2, true  }, // Fractional anchors and steps on borders and corners.
+            { ImVec2(0.25f, 0.75f), 2, 2, true  },
+            { ImVec2(0.25f, 0.75f), 4, 2, true  },
+            { ImVec2(0.25f, 0.75f), 5, 2, true  },
+            { ImVec2(0.99f, 0.50f), 1, 1, true  }, // Square constraint moving the other axis.
+            { ImVec2(0.50f, 0.99f), 3, 1, true  },
+            { ImVec2(0.25f, 0.75f), 4, 1, true  },
+        };
+        ImVector<RoundingCase> rounding_cases;
+        if (full_matrix)
+        {
+            const ImVec2 pivots[] = { ImVec2(0.5f, 0.5f), ImVec2(0.99f, 0.5f), ImVec2(0.5f, 0.99f), ImVec2(0.01f, 0.5f), ImVec2(0.5f, 0.01f), ImVec2(0, 0), ImVec2(1, 1), ImVec2(0.25f, 0.75f) };
+            for (const ImVec2& pivot : pivots)
+                for (int handle_n = 0; handle_n < IM_ARRAYSIZE(window_pos_pivot_resize_handles); handle_n++)
+                    for (int fractional = 0; fractional < 2; fractional++)
+                        for (int constraint = 0; constraint < 3; constraint++)
+                            rounding_cases.push_back({ pivot, handle_n, constraint, fractional != 0 });
+        }
+        else
+        {
+            for (const RoundingCase& test_case : rounding_cases_default)
+                rounding_cases.push_back(test_case);
+        }
+        for (const RoundingCase& test_case : rounding_cases)
+        {
+            const ImVec2& pivot = test_case.Pivot;
+            const WindowPosPivotResizeHandle& test_data = window_pos_pivot_resize_handles[test_case.Handle];
+            const int constraint = test_case.Constraint;
+            const bool fractional = test_case.Fractional;
+            if (test_data.IsPinned(pivot))
+                continue;
+            ctx->LogDebug("## Pivot (%.2f,%.2f), handle (%.1f,%.1f), fractional %d, constraint %d", pivot.x, pivot.y, test_data.GrabPosN.x, test_data.GrabPosN.y, fractional, constraint);
+            vars.Pivot = pivot;
+            vars.Anchor = ImGui::GetMainViewport()->Pos + ImVec2(800, 500) + (fractional ? ImVec2(0.25f, 0.75f) : ImVec2(0, 0));
+            vars.Constraint = constraint;
+            const ImVec2 initial_size = (constraint == 2) ? ImVec2(301, 203) : (constraint == 1) ? ImVec2(299, 299) : ImVec2(299, 199);
+            ImGui::SetWindowSize(window, initial_size);
+            ctx->Yield(2);
+            const ImVec2 mouse_pos = test_data.CalcPos(window);
+            ctx->MouseSetViewport(window);
+            ctx->MouseTeleportToPos(mouse_pos);
+            ctx->MouseDown(0);
+            IM_CHECK_EQ(window->Size, initial_size); // No movement: including 299px with pivot 0.99, which previously collapsed to 200px.
+            ctx->Yield(3);
+            IM_CHECK_EQ(window->Size, initial_size);
+
+            const ImVec2 delta((test_data.AxisMask & 1) ? ((test_data.GrabPosN.x == 0) ? -1.0f : 1.0f) : 0.0f, (test_data.AxisMask & 2) ? ((test_data.GrabPosN.y == 0) ? -1.0f : 1.0f) : 0.0f);
+            for (int sign = -1; sign <= 1; sign += 2)
+            {
+                ctx->MouseTeleportToPos(mouse_pos + delta * (float)sign);
+                const ImVec2 resized = window->Size;
+                for (int frame = 0; frame < 4; frame++)
+                {
+                    ctx->Yield();
+                    IM_CHECK_EQ(window->Size, resized); // Check individual frames, including with step constraints.
+                }
+                if (constraint != 2)
+                    for (int axis = 0; axis < 2; axis++)
+                        if (test_data.AxisMask & (1 << axis))
+                            IM_CHECK_GT((resized[axis] - initial_size[axis]) * sign, 0.0f);
+                ctx->MouseTeleportToPos(mouse_pos);
+                IM_CHECK_EQ(window->Size, initial_size); // Returning to the click location must restore the original size exactly.
+            }
+            ctx->MouseUp(0);
+            IM_CHECK_EQ(window->Size, initial_size);
+        }
+
+        vars.Anchor = ImGui::GetMainViewport()->Pos + ImVec2(800, 500);
+
+        // Ignored conditions and omitting SetNextWindowPos() must not leave a persistent anchor.
+        vars.Constraint = 0;
+        vars.Pivot = ImVec2(0, 0);
+        const ImGuiCond conditions[] = { ImGuiCond_Once, ImGuiCond_FirstUseEver, ImGuiCond_Appearing, ImGuiCond_Always };
+        for (ImGuiCond cond : conditions)
+        {
+            vars.Cond = cond;
+            vars.SetPos = cond != ImGuiCond_Always;
+            ImGui::SetWindowPos(window, vars.Anchor - ImVec2(240, 200));
+            ImGui::SetWindowSize(window, ImVec2(240, 200));
+            ctx->Yield(2);
+            const ImVec2 initial_pos = window->Pos;
+            ctx->MouseMoveToPos(initial_pos + ImVec2(0, 100));
+            ctx->MouseDragWithDelta(ImVec2(-40, 0));
+            IM_CHECK_EQ(window->Size, ImVec2(280, 200));
+            IM_CHECK_EQ(window->Pos, initial_pos - ImVec2(40, 0));
+        }
+
+        // Double-click auto-fit must preserve the anchor on the click frame, including constraints on the other axis.
+        vars.SetPos = true;
+        vars.Cond = ImGuiCond_Always;
+        for (const TestCase& test_case : test_cases)
+            for (int handle_n = 0; handle_n < IM_ARRAYSIZE(window_pos_pivot_resize_handles); handle_n++)
+                for (int square = 0; square < 2; square++)
+                {
+                    if (!full_matrix && (test_case.AutoFitMask & (1 << handle_n)) == 0)
+                        continue;
+                    const ImVec2& pivot = test_case.Pivot;
+                    const WindowPosPivotResizeHandle& test_data = window_pos_pivot_resize_handles[handle_n];
+                    if (test_data.IsPinned(pivot))
+                        continue;
+                    vars.Pivot = pivot;
+                    vars.Constraint = square;
+                    ImGui::SetWindowSize(window, ImVec2(240, 240));
+                    ctx->Yield(2);
+                    const ImVec2 mouse_pos = test_data.CalcPos(window);
+                    ctx->MouseTeleportToPos(mouse_pos);
+                    ctx->MouseDoubleClick(0);
+                    for (int axis = 0; axis < 2; axis++)
+                        if (square || (test_data.AxisMask & (1 << axis)))
+                            IM_CHECK_LT(window->Size[axis], 240.0f);
+                        else
+                            IM_CHECK_EQ(window->Size[axis], 240.0f);
+                    if (square)
+                        IM_CHECK_EQ(window->Size.x, window->Size.y);
+                }
+
+        // Starting SetNextWindowPos() or changing its pivot during a drag must immediately stop resizing a pinned handle.
+        vars.Constraint = 0;
+        for (const ImVec2& grab_pos : { ImVec2(0, 0.5f), ImVec2(0, 1) })
+            for (int set_pos = 0; set_pos < 2; set_pos++)
+            {
+                vars.SetPos = set_pos != 0;
+                vars.Pivot = ImVec2(0.5f, 0.5f);
+                ImGui::SetWindowSize(window, ImVec2(240, 200));
+                ctx->Yield(2);
+                const ImVec2 mouse_pos = window->Pos + window->Size * grab_pos + ImVec2(1, -1);
+                ctx->MouseMoveToPos(mouse_pos);
+                ctx->MouseDown(0);
+                IM_CHECK(ImGui::GetActiveID() != 0u);
+                vars.SetPos = true;
+                vars.Pivot.x = 0;
+                ctx->Yield();
+                IM_CHECK_EQ(window->Size, ImVec2(240, 200));
+                ctx->Yield();
+                IM_CHECK_EQ(ImGui::GetActiveID(), 0u); // Normal active-ID lifetime handling clears the skipped handle next frame.
+                ctx->MouseMoveToPos(mouse_pos - ImVec2(40, 40));
+                IM_CHECK_EQ(window->Size, ImVec2(240, 200));
+                ctx->MouseUp(0);
+            }
+
+        // Keyboard resizing also repositions from the final constrained size.
+        vars.Pivot = ImVec2(0.5f, 1);
+        vars.Constraint = 1;
+        ImGui::SetWindowSize(window, ImVec2(240, 240));
+        ctx->Yield(2);
+        ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        ctx->SetInputMode(ImGuiInputSource_Keyboard);
+        ctx->WindowFocus("Test Window");
+        const ImGuiKeyChord windowing_chord = g.ConfigNavWindowingKeyNext;
+        ctx->KeyDown(windowing_chord & ImGuiMod_Mask_);
+        for (int n = 0; n < g.WindowsFocusOrder.Size && g.NavWindowingTarget != window; n++)
+            ctx->KeyPress(windowing_chord & ~ImGuiMod_Mask_);
+        IM_CHECK_EQ(g.NavWindowingTarget, window);
+        ctx->KeyDown(ImGuiMod_Shift);
+        ctx->KeyDown(ImGuiKey_RightArrow);
+        ctx->SleepNoSkip(0.05f, 1.0f / 60.0f);
+        ctx->KeyUp(ImGuiKey_RightArrow);
+        IM_CHECK_GT(window->Size.x, 240.0f);
+        IM_CHECK_EQ(window->Size.x, window->Size.y);
+        ctx->KeyUp(ImGuiMod_Shift);
+        ctx->KeyUp(windowing_chord & ImGuiMod_Mask_);
+    };
+#endif
+
     // ## Test basic window auto resize
     t = IM_REGISTER_TEST(e, "window", "window_size_auto_basic");
     t->GuiFunc = [](ImGuiTestContext* ctx)
