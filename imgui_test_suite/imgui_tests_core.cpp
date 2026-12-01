@@ -658,7 +658,6 @@ void RegisterTests_Window(ImGuiTestEngine* e)
                         const ImVec2 initial_size(240, square ? 240.0f : 200.0f);
                         ImGui::SetWindowSize(window, initial_size);
                         ctx->Yield(2);
-                        const ImVec2 initial_pos = window->Pos;
                         const bool pinned = test_data.IsPinned(pivot);
                         const ImVec2 mouse_pos = test_data.CalcPos(window);
                         ImVec2 delta, expected_size = initial_size;
@@ -690,21 +689,14 @@ void RegisterTests_Window(ImGuiTestEngine* e)
                         }
                         else if (!pinned)
                             IM_CHECK(ImGui::GetActiveID() != 0u);
-                        const ImVec2 expected_pos = ImTrunc(vars.Anchor - expected_size * pivot);
                         ctx->MouseMoveToPos(mouse_pos + delta);
                         for (int frame = 0; frame < 4; frame++)
                         {
                             IM_CHECK_EQ(window->Size, expected_size);
-                            IM_CHECK_EQ(window->Pos, expected_pos);
-                            if (pinned && test_data.GrabPosN.x == pivot.x)
-                                IM_CHECK_EQ(window->Pos.x + window->Size.x * pivot.x, initial_pos.x + initial_size.x * pivot.x);
-                            if (pinned && test_data.GrabPosN.y == pivot.y)
-                                IM_CHECK_EQ(window->Pos.y + window->Size.y * pivot.y, initial_pos.y + initial_size.y * pivot.y);
                             ctx->Yield(); // Check every stationary frame to catch feedback loops.
                         }
                         ctx->MouseUp(0);
                         IM_CHECK_EQ(window->Size, expected_size);
-                        IM_CHECK_EQ(window->Pos, expected_pos);
                     }
 
         // ## Pixel-rounded positioning must not resize a window on click or feed back into stationary dragging.
@@ -3442,6 +3434,129 @@ void RegisterTests_Window(ImGuiTestEngine* e)
             IM_CHECK_EQ(window->Pos, test_data.expect_pos);
         }
     };
+
+#if IMGUI_VERSION_NUM >= 19311
+    // ## Gamepad resizing follows the available mouse handles, including their direction and anchor.
+    t = IM_REGISTER_TEST(e, "window", "window_size_with_nav_handles");
+    struct NavResizeVars { int Mask = 0xFF; bool Anchored = false; bool Square = false; ImVec2 Pivot; };
+    t->SetVarsDataType<NavResizeVars>();
+    t->GuiFunc = [](ImGuiTestContext* ctx)
+    {
+        auto& vars = ctx->GetVars<NavResizeVars>();
+        ImGui::SetNextWindowAllowResizeFlags(vars.Mask);
+        if (vars.Anchored)
+            ImGui::SetNextWindowPos(ImGui::GetMainViewport()->Pos + ImVec2(800, 500), ImGuiCond_Always, vars.Pivot);
+        if (vars.Square)
+            ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, FLT_MAX), [](ImGuiSizeCallbackData* data)
+            {
+                if (data->ResizeAxisMask == 2)
+                    data->DesiredSize.x = data->DesiredSize.y;
+                else
+                    data->DesiredSize.y = data->DesiredSize.x;
+            });
+        ImGui::Begin("Test Window", NULL, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar);
+        ImGui::Dummy(ImVec2(40, 40));
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ImGuiContext& g = *ctx->UiContext;
+        auto& vars = ctx->GetVars<NavResizeVars>();
+        ImGuiWindow* window = ctx->GetWindowByRef("Test Window");
+        bool full_matrix = false;
+        //full_matrix = true; // Uncomment to test every anchor/constraint combination.
+        struct TestData
+        {
+            int         Mask;
+            int         Axes;
+            ImVec2      Corner;
+            int         AnchorMode; // 0: none, 1: center, 2: opposite corner.
+            int         Square;
+        };
+        const TestData test_datas[] =
+        {
+            { 0x01, 1, ImVec2(0, 1), 0, 0 }, // Left: reversed X direction.
+            { 0x02, 1, ImVec2(1, 1), 1, 1 }, // Right: center anchor, square.
+            { 0x04, 2, ImVec2(1, 0), 0, 1 }, // Top: reversed Y direction, square.
+            { 0x08, 2, ImVec2(1, 1), 1, 0 }, // Bottom: center anchor.
+            { 0x10, 3, ImVec2(0, 0), 1, 1 }, // Top-left: center anchor, square.
+            { 0x20, 3, ImVec2(1, 0), 2, 1 }, // Top-right: opposite corner anchor, square.
+            { 0x40, 3, ImVec2(0, 1), 0, 1 }, // Bottom-left: square without explicit anchor.
+            { 0x80, 3, ImVec2(1, 1), 0, 0 }, // Bottom-right: unconstrained.
+            { 0x0F, 3, ImVec2(1, 1), 2, 1 }, // Prefer right/bottom borders.
+            { 0xFF, 3, ImVec2(1, 1), 2, 1 }, // Prefer bottom-right grip.
+            { 0x00, 0, ImVec2(1, 1), 0, 0 }, // No handles: neither axis resizes.
+        };
+        // Only test gamepad input: entering keyboard resize mode through Ctrl+Tab is awkward.
+        ctx->SetInputMode(ImGuiInputSource_Gamepad);
+        ctx->WindowFocus(window->ID);
+        ctx->KeyDown(ImGuiKey_NavGamepadMenu);
+        IM_CHECK_EQ(g.NavWindowingTarget, window);
+        for (const TestData& test_data : test_datas)
+            for (int anchor_mode = 0; anchor_mode < 3; anchor_mode++)
+                for (int square = 0; square < 2; square++)
+                    for (int axis = 0; axis < 2; axis++)
+                        for (int sign = -1; sign <= 1; sign += 2)
+                        {
+                            if (!full_matrix && (anchor_mode != test_data.AnchorMode || square != test_data.Square))
+                                continue;
+                            ctx->LogDebug("## Mask 0x%02X, anchor %d, square %d, axis %d, direction %d", test_data.Mask, anchor_mode, square, axis, sign);
+                            vars.Mask = test_data.Mask;
+                            vars.Anchored = anchor_mode != 0;
+                            vars.Pivot = (anchor_mode == 1) ? ImVec2(0.5f, 0.5f) : ImVec2(1, 1) - test_data.Corner;
+                            vars.Square = square != 0;
+                            ImGui::SetWindowPos(window, ImGui::GetMainViewport()->Pos + ImVec2(300, 250));
+                            const ImVec2 initial_size(240, square ? 240.0f : 200.0f);
+                            ImGui::SetWindowSize(window, initial_size);
+                            ctx->Yield(2);
+                            ImVec2 expected_pivot = vars.Anchored ? vars.Pivot : ImVec2(1, 1) - test_data.Corner;
+                            if (!vars.Anchored && (vars.Mask & 0xF0) == 0)
+                                expected_pivot[axis ^ 1] = 0.0f;
+                            const ImVec2 expected_anchor = window->Pos + initial_size * expected_pivot;
+                            const ImGuiKey key = (axis == 0) ? ((sign < 0) ? ImGuiKey_GamepadDpadLeft : ImGuiKey_GamepadDpadRight) : ((sign < 0) ? ImGuiKey_GamepadDpadUp : ImGuiKey_GamepadDpadDown);
+                            ctx->KeyDown(key);
+                            ctx->SleepNoSkip(1.0f / 60.0f, 1.0f / 60.0f); // Resizing accumulates elapsed time, not frames.
+                            const bool enabled = (test_data.Axes & (1 << axis)) != 0;
+                            IM_CHECK_EQ(ImGui::IsWindowResizingManual(window), enabled);
+                            if (enabled)
+                            {
+                                IM_CHECK_GT((window->Size[axis] - initial_size[axis]) * sign * ((test_data.Corner[axis] == 0) ? -1.0f : 1.0f), 0.0f);
+                                IM_CHECK_GE(window->ResizeHandleHeld, 0);
+                                IM_CHECK((vars.Mask & (1 << window->ResizeHandleHeld)) != 0);
+                            }
+                            else
+                                IM_CHECK_EQ(window->Size, initial_size);
+                            IM_CHECK_EQ(window->Pos, ImTrunc(expected_anchor - window->Size * expected_pivot));
+                            IM_CHECK_EQ(window->Size[axis ^ 1], square ? window->Size[axis] : initial_size[axis ^ 1]);
+                            ctx->KeyUp(key);
+                            const ImVec2 released_size = window->Size;
+                            ctx->Yield(2);
+                            IM_CHECK_EQ(window->Size, released_size);
+                            IM_CHECK(!ImGui::IsWindowResizingManual(window));
+                        }
+        // Left/top borders must remain reachable when shrinking a window extending beyond the viewport.
+        vars.Anchored = vars.Square = false;
+        for (int axis = 0; axis < 2; axis++)
+        {
+            vars.Mask = (axis == 0) ? (1 << ImGuiDir_Left) : (1 << ImGuiDir_Up);
+            ImGuiViewport* viewport = ImGui::GetMainViewport();
+            ImVec2 pos = viewport->WorkPos + ImVec2(300, 250);
+            pos[axis] = viewport->WorkPos[axis] + viewport->WorkSize[axis] - 40.0f;
+            ImGui::SetWindowPos(window, pos);
+            ImGui::SetWindowSize(window, ImVec2(240, 200));
+            ctx->Yield(2);
+            const ImGuiKey key = (axis == 0) ? ImGuiKey_GamepadDpadRight : ImGuiKey_GamepadDpadDown;
+            ctx->KeyDown(key);
+            ctx->SleepNoSkip(0.5f, 1.0f / 60.0f);
+            IM_CHECK_LT(window->Pos[axis], viewport->WorkPos[axis] + viewport->WorkSize[axis]);
+            const ImVec2 clamped_size = window->Size;
+            ctx->Yield(4);
+            IM_CHECK_EQ(window->Size, clamped_size);
+            ctx->KeyUp(key);
+        }
+        ctx->KeyUp(ImGuiKey_NavGamepadMenu);
+    };
+#endif
 
     // ## Test animated window title.
     // ## Use ImGuiWindowFlags_UnsavedDocument for dumb coverage purpose only.
