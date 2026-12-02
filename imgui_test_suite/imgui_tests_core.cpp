@@ -310,7 +310,7 @@ void RegisterTests_Window(ImGuiTestEngine* e)
     };
 
     // ## Test effect of ScrollbarX on vertical scroll and vice-versa (#1574)
-    t = IM_REGISTER_TEST(e, "window", "window_size_scrollbar_xy");
+    t = IM_REGISTER_TEST(e, "window", "window_size_scrollbar");
     t->GuiFunc = [](ImGuiTestContext* ctx)
     {
         auto& vars = ctx->GenericVars;
@@ -345,6 +345,147 @@ void RegisterTests_Window(ImGuiTestEngine* e)
         IM_CHECK(window->ScrollbarY == true);
 #endif
     };
+
+#if IMGUI_VERSION_NUM >= 19122
+    // ## Test scrollbar visibility on the first frame of a programmatic resize. (#8020, #7252)
+    t = IM_REGISTER_TEST(e, "window", "window_size_scrollbar_2");
+    struct SizeScrollbarVars
+    {
+        bool             IsChild = false;
+        bool             SetSize = false;
+        bool             CheckUncollapsedScrollbar = false;
+        int              ContentMode = 0; // 0 = measured fixed content, 1 = explicit fixed content, 2/3/4 = available space -100/0/+100.
+        ImGuiAxis        Axis = ImGuiAxis_X;
+        ImVec2           Size;
+        ImVec2           ItemSize = ImVec2(50, 50);
+        ImGuiWindowFlags WindowFlags = 0;
+    };
+    t->SetVarsDataType<SizeScrollbarVars>();
+    t->GuiFunc = [](ImGuiTestContext* ctx)
+    {
+        auto& vars = ctx->GetVars<SizeScrollbarVars>();
+        if (vars.IsChild)
+        {
+            ImGui::SetNextWindowSize(ImVec2(600, 600));
+            ImGui::Begin("Test Window", NULL, ImGuiWindowFlags_NoSavedSettings);
+        }
+        else
+        {
+            ImGui::SetNextWindowSize(ImVec2(100, 100), ImGuiCond_Appearing);
+        }
+        if (vars.SetSize)
+        {
+            ImGui::SetNextWindowSize(vars.Size);
+            vars.SetSize = false;
+        }
+        if (vars.ContentMode == 1)
+            ImGui::SetNextWindowContentSize(vars.ItemSize);
+        ImGuiWindowFlags window_flags = ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_HorizontalScrollbar | vars.WindowFlags;
+        if (vars.IsChild)
+            ImGui::BeginChild("Child", ImVec2(100, 100), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX | ImGuiChildFlags_ResizeY, window_flags);
+        else
+            ImGui::Begin("Test Window", NULL, window_flags);
+        ImGuiWindow* window = ImGui::GetCurrentWindow();
+        if (vars.CheckUncollapsedScrollbar && !window->Collapsed)
+            IM_CHECK_EQ_NO_RET(window->ScrollbarY, false);
+        ImVec2 item_size = vars.ItemSize;
+        if (vars.ContentMode >= 2)
+        {
+            const float offsets[] = { -100.0f, 0.0f, 100.0f };
+            item_size[vars.Axis] = ImGui::GetContentRegionAvail()[vars.Axis] + offsets[vars.ContentMode - 2];
+        }
+        ImGui::Dummy(item_size);
+        if (vars.IsChild)
+            ImGui::EndChild();
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        auto& vars = ctx->GetVars<SizeScrollbarVars>();
+        for (bool is_child : { false, true })
+            for (ImGuiAxis axis : { ImGuiAxis_X, ImGuiAxis_Y })
+                for (int content_mode = 0; content_mode < 5; content_mode++)
+                {
+                    ctx->LogInfo("Child %d, axis %d, content mode %d", is_child, axis, content_mode);
+                    vars.IsChild = is_child;
+                    vars.Axis = axis;
+                    vars.ContentMode = content_mode;
+                    vars.ItemSize[axis] = 300.0f;
+                    vars.ItemSize[axis ^ 1] = 50.0f;
+                    vars.Size[axis] = 200.0f;
+                    vars.Size[axis ^ 1] = 50.0f;
+                    vars.SetSize = true;
+                    ctx->Yield(8); // Settle contents and clear horizontal scrollbar stabilization history between cases.
+                    ImGuiWindow* window = ctx->WindowInfo(is_child ? "//Test Window/Child" : "//Test Window").Window;
+                    IM_CHECK(window != NULL);
+                    IM_CHECK_EQ(window->Size[axis], 200.0f);
+                    IM_CHECK_EQ_NO_RET((axis == ImGuiAxis_X) ? window->ScrollbarX : window->ScrollbarY, content_mode < 2 || content_mode == 4);
+
+                    vars.Size[axis] = 400.0f;
+                    vars.SetSize = true;
+                    ctx->Yield(); // Check the first resized frame, without waiting for scrollbar visibility to catch up.
+                    IM_CHECK_EQ(window->Size[axis], 400.0f);
+#if IMGUI_VERSION_NUM >= 19312
+                    IM_CHECK_EQ_NO_RET((axis == ImGuiAxis_X) ? window->ScrollbarX : window->ScrollbarY, false);
+#else
+                    IM_CHECK_EQ_NO_RET((axis == ImGuiAxis_X) ? window->ScrollbarX : window->ScrollbarY, content_mode == 0 || content_mode == 4);
+#endif
+                    ctx->Yield();
+
+                    // Available + 100 always overflows: since 1.93.2 (19312), the enlargement heuristic creates a 1->0->1 transition.
+                    IM_CHECK_EQ_NO_RET((axis == ImGuiAxis_X) ? window->ScrollbarX : window->ScrollbarY, content_mode == 4);
+
+                    // Explicit contents use the new size immediately. Measured contents use the previous size when shrinking,
+                    // avoiding a false scrollbar when both the window and content filling its available space get smaller.
+                    vars.Size[axis] = 200.0f;
+                    vars.SetSize = true;
+                    ctx->Yield();
+                    IM_CHECK_EQ(window->Size[axis], 200.0f);
+                    IM_CHECK_EQ_NO_RET((axis == ImGuiAxis_X) ? window->ScrollbarX : window->ScrollbarY, content_mode == 1 || content_mode == 4);
+                    ctx->Yield();
+                    IM_CHECK_EQ_NO_RET((axis == ImGuiAxis_X) ? window->ScrollbarX : window->ScrollbarY, content_mode < 2 || content_mode == 4);
+                }
+
+        // Both programmatic auto-fit and AlwaysAutoResize select the current size on their auto-fitted axes.
+        vars.IsChild = false;
+        vars.ContentMode = 0;
+        ImGuiWindow* window = ctx->GetWindowByRef("//Test Window");
+        IM_CHECK(window != NULL);
+        for (ImGuiAxis axis : { ImGuiAxis_X, ImGuiAxis_Y })
+            for (bool always_auto_resize : { false, true })
+            {
+                vars.WindowFlags = 0;
+                vars.ItemSize = ImVec2(200, 200);
+                vars.Size = ImVec2(100, 100);
+                vars.SetSize = true;
+                ctx->Yield(8);
+                if (always_auto_resize)
+                {
+                    vars.WindowFlags = ImGuiWindowFlags_AlwaysAutoResize;
+                }
+                else
+                {
+                    vars.Size[axis] = 0.0f;
+                    vars.SetSize = true;
+                }
+                ctx->Yield();
+                IM_CHECK_GT(window->Size[axis], 200.0f);
+                IM_CHECK_EQ_NO_RET((axis == ImGuiAxis_X) ? window->ScrollbarX : window->ScrollbarY, false);
+            }
+
+        // Uncollapsing selects the current height even without an API size or auto-fit request.
+        vars.WindowFlags = 0;
+        vars.Size = ImVec2(500, 500);
+        vars.SetSize = true;
+        ctx->Yield(2);
+        ctx->WindowCollapse(window->ID, true);
+        IM_CHECK_EQ(window->Collapsed, true);
+        vars.CheckUncollapsedScrollbar = true; // Check in GuiFunc so WindowCollapse() cannot skip a transient scrollbar.
+        ctx->WindowCollapse(window->ID, false);
+        IM_CHECK_EQ(window->Collapsed, false);
+        IM_CHECK_EQ_NO_RET(window->ScrollbarY, false);
+    };
+#endif
 
     // ## Test that non-integer size/position passed to window gets rounded down and not cause any drift.
     t = IM_REGISTER_TEST(e, "window", "window_size_unrounded");
