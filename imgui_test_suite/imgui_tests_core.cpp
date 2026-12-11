@@ -1079,6 +1079,118 @@ void RegisterTests_Window(ImGuiTestEngine* e)
         IM_CHECK_EQ(window->Size, size_autofit_both);
     };
 
+#if IMGUI_VERSION_NUM >= 19312
+    // ## Keep resize handles usable on the other axis while one axis auto-fits. (#6382)
+    t = IM_REGISTER_TEST(e, "window", "window_size_auto_with_manual_resize");
+    struct AutoManualResizeVars
+    {
+        ImGuiAxis   AutoAxis = ImGuiAxis_X;
+        bool        ExplicitHandles = true;
+        ImVec2      ContentSize = ImVec2(120, 80);
+        int         CallbackOutputAxisMask = 0;
+    };
+    t->SetVarsDataType<AutoManualResizeVars>();
+    t->GuiFunc = [](ImGuiTestContext* ctx)
+    {
+        auto& vars = ctx->GetVars<AutoManualResizeVars>();
+        ImGuiWindow* window = ImGui::FindWindowByName("Test Window");
+        ImVec2 size = window ? window->SizeFull : ImVec2(300, 300);
+        size[vars.AutoAxis] = 0.0f;
+        ImGui::SetNextWindowSize(size);
+        if (vars.ExplicitHandles)
+            ImGui::SetNextWindowAllowResizeFlags(0xFF);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, FLT_MAX), [](ImGuiSizeCallbackData* data)
+        {
+            AutoManualResizeVars& vars = *(AutoManualResizeVars*)data->UserData;
+            vars.CallbackOutputAxisMask = data->ResizeAxisMask;
+        }, &vars);
+        ImGui::Begin("Test Window", NULL, ImGuiWindowFlags_NoSavedSettings);
+        ImGui::Dummy(vars.ContentSize);
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        auto& vars = ctx->GetVars<AutoManualResizeVars>();
+        ImGuiWindow* window = ctx->GetWindowByRef("Test Window");
+        ImGuiContext& g = *ctx->UiContext;
+        IM_CHECK(window != NULL);
+        for (ImGuiAxis auto_axis : { ImGuiAxis_X, ImGuiAxis_Y })
+        {
+            vars.AutoAxis = auto_axis;
+            vars.ExplicitHandles = true;
+            for (int handle = 0; handle < 8; handle++)
+            {
+                ctx->LogInfo("Auto axis %d, handle %d", auto_axis, handle);
+                vars.ContentSize = ImVec2(120, 80);
+                ImGui::SetWindowPos(window, ImVec2(300, 200));
+                ImGui::SetWindowSize(window, ImVec2(300, 300));
+                ctx->Yield(3);
+                const ImVec2 before_size = window->Size;
+                const ImVec2 before_pos = window->Pos;
+                const int handle_axis_mask = (handle < 2) ? 0x01 : (handle < 4) ? 0x02 : 0x03;
+                const int action_axis_mask = handle_axis_mask & ~(1 << auto_axis);
+                const ImGuiID handle_id = ImGui::GetWindowResizeHandleID(window, handle);
+                ctx->MouseMove(handle_id);
+                ctx->MouseDown(0);
+                ctx->MouseMoveToPos(g.IO.MousePos + ImVec2(30, 40));
+                IM_CHECK_EQ(window->Size[auto_axis], before_size[auto_axis]);
+                IM_CHECK_EQ(window->Pos[auto_axis], before_pos[auto_axis]);
+                if (action_axis_mask != 0)
+                {
+                    IM_CHECK_NE(window->Size[auto_axis ^ 1], before_size[auto_axis ^ 1]);
+                    IM_CHECK_EQ(vars.CallbackOutputAxisMask, action_axis_mask);
+                }
+                else
+                    IM_CHECK_EQ(window->Size, before_size);
+                const ImVec2 held_size = window->Size;
+                ctx->Yield(2); // Stationary dragging must not override auto-fit or drift on the other axis.
+                IM_CHECK_EQ(window->Size, held_size);
+                vars.ContentSize[auto_axis] += 30.0f;
+                ctx->Yield(2);
+                IM_CHECK_GT(window->Size[auto_axis], held_size[auto_axis]);
+                IM_CHECK_EQ(window->Size[auto_axis ^ 1], held_size[auto_axis ^ 1]);
+                ctx->MouseUp();
+
+                const ImVec2 before_autofit = window->Size;
+                ctx->ItemDoubleClick(handle_id);
+                IM_CHECK_EQ(window->Size[auto_axis], before_autofit[auto_axis]);
+                if (action_axis_mask != 0)
+                    IM_CHECK_LT(window->Size[auto_axis ^ 1], before_autofit[auto_axis ^ 1]);
+                else
+                    IM_CHECK_EQ(window->Size, before_autofit);
+            }
+
+            // With border resizing disabled, the default bottom-right grip still permits mouse/nav resizing on the other axis.
+            vars.ExplicitHandles = false;
+            g.IO.ConfigWindowsResizeFromEdges = false;
+            ctx->Yield(2);
+            IM_CHECK(ctx->ItemExists(ImGui::GetWindowResizeHandleID(window, 7)));
+            const ImVec2 before_grip = window->Size;
+            ctx->ItemDragWithDelta(ImGui::GetWindowResizeHandleID(window, 7), ImVec2(30, 40));
+            IM_CHECK_GT(window->Size[auto_axis ^ 1], before_grip[auto_axis ^ 1]);
+            IM_CHECK_EQ(window->Size[auto_axis], before_grip[auto_axis]);
+            ctx->WindowFocus(window->ID);
+            ctx->KeyDown(ImGuiKey_NavGamepadMenu);
+            IM_CHECK_EQ(g.NavWindowingTarget, window);
+            const ImVec2 size_before_nav = window->Size;
+            const ImGuiKey allowed_key = (auto_axis == ImGuiAxis_X) ? ImGuiKey_GamepadDpadDown : ImGuiKey_GamepadDpadRight;
+            const ImGuiKey blocked_key = (auto_axis == ImGuiAxis_X) ? ImGuiKey_GamepadDpadRight : ImGuiKey_GamepadDpadDown;
+            ctx->KeyDown(allowed_key);
+            ctx->SleepNoSkip(0.05f, 1.0f / 60.0f);
+            IM_CHECK_GT(window->Size[auto_axis ^ 1], size_before_nav[auto_axis ^ 1]);
+            IM_CHECK_EQ(window->Size[auto_axis], size_before_nav[auto_axis]);
+            ctx->KeyUp(allowed_key);
+            const ImVec2 size_after_nav = window->Size;
+            ctx->KeyDown(blocked_key);
+            ctx->SleepNoSkip(0.05f, 1.0f / 60.0f);
+            IM_CHECK_EQ(window->Size, size_after_nav);
+            ctx->KeyUp(blocked_key);
+            ctx->KeyUp(ImGuiKey_NavGamepadMenu);
+            g.IO.ConfigWindowsResizeFromEdges = true;
+        }
+    };
+#endif
+
     // ## Test that uncollapsing an auto-resizing window does not go through a frame where the window is smaller than expected
     t = IM_REGISTER_TEST(e, "window", "window_size_auto_uncollapse");
     t->GuiFunc = [](ImGuiTestContext* ctx)
