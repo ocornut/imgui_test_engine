@@ -1156,6 +1156,55 @@ void RegisterTests_Table(ImGuiTestEngine* e)
 #endif
     };
 
+    // ## With ImGuiTableFlags_SizingStretchProp: provisional stretch weights shouldn't increase the reported ideal width. (#9647)
+    t = IM_REGISTER_TEST(e, "table", "table_width_autofit_stretch_prop");
+    t->GuiFunc = [](ImGuiTestContext* ctx)
+    {
+        ImGuiContext& g = *ctx->UiContext;
+        auto& vars = ctx->GenericVars;
+        const int step = vars.Step;
+        const bool show_b = (step != 1);
+        float auto_fit_width = -1.0f;
+        ImGui::Begin("Test window 1", NULL, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
+        if (ctx->IsFirstGuiFrame())
+        {
+            TableDiscardInstanceAndSettings(ImGui::GetID("table_new"));
+            TableDiscardInstanceAndSettings(ImGui::GetID("table_enable"));
+        }
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(0, 0));
+        if (ImGui::BeginTable(step == 0 ? "table_new" : "table_enable", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings))
+        {
+            ImGui::TableSetupColumn("A", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("B", ImGuiTableColumnFlags_WidthStretch | (show_b ? 0 : ImGuiTableColumnFlags_Disabled));
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::Dummy(ImVec2(100, 20));
+            if (ImGui::TableSetColumnIndex(1))
+                ImGui::Dummy(ImVec2(20, 20));
+            ImGuiTable* table = g.CurrentTable;
+            ImGui::EndTable();
+
+            auto_fit_width = table->ColumnsAutoFitWidth;
+        }
+        ImGui::PopStyleVar();
+        ImGui::End();
+
+#if IMGUI_VERSION_NUM >= 19312
+        // Without the fix, the table reports an ideal width of 200 when both columns
+        // are unmeasured, or 150 when enabling B after A has been measured.
+        IM_CHECK_EQ(auto_fit_width, show_b ? 120.0f : 100.0f);
+#endif
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        auto& vars = ctx->GenericVars;
+        ctx->Yield(2); // Both columns initially unmeasured, then measured.
+        vars.Step = 1;
+        ctx->Yield(2); // A new table with only A enabled; allow A to be measured.
+        vars.Step = 2;
+        ctx->Yield(2); // Enable the still-unmeasured B, then let its weight settle.
+    };
+
     // ## Test Padding
     t = IM_REGISTER_TEST(e, "table", "table_padding");
     t->GuiFunc = [](ImGuiTestContext* ctx)
