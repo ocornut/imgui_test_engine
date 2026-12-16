@@ -6691,8 +6691,12 @@ void RegisterTests_Misc(ImGuiTestEngine* e)
         auto SetFilter = [&filter,ctx](const char* value)
         {
             ctx->LogInfo("filter = %s\n", value);
+#if IMGUI_VERSION_NUM >= 19313
+            filter.SetFilter(value);
+#else
             ImStrncpy(filter.InputBuf, value, IM_COUNTOF(filter.InputBuf));
             filter.Build();
+#endif
         };
 
         // Or
@@ -6711,6 +6715,14 @@ void RegisterTests_Misc(ImGuiTestEngine* e)
         SetFilter("   -bar");
         IM_CHECK(filter.PassFilter("bartender") == false);
         IM_CHECK(filter.PassFilter("cartender") == true);
+
+#if IMGUI_VERSION_NUM >= 19313
+        // Clear an active filter
+        filter.SetFilter(NULL);
+        IM_CHECK(filter.InputBuf[0] == 0);
+        IM_CHECK(!filter.IsActive());
+        IM_CHECK(filter.PassFilter("bartender") == true);
+#endif
 
         // Blank trimming
         SetFilter(" bar , foo");
