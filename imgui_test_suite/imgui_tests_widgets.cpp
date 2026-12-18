@@ -838,6 +838,70 @@ void RegisterTests_Widgets(ImGuiTestEngine* e)
 #endif
     };
 
+#if IMGUI_VERSION_NUM >= 19313
+    // ## Test signed overflow when applying the drag delta and consuming it from the accumulator (UBSan).
+    t = IM_REGISTER_TEST(e, "widgets", "widgets_drag_integer_overflow");
+    struct DragIntegerOverflowVars { ImS32 S32 = INT_MAX - 1; ImU32 U32 = 0x7FFFFFFFu; };
+    t->SetVarsDataType<DragIntegerOverflowVars>();
+    t->GuiFunc = [](ImGuiTestContext* ctx)
+    {
+        DragIntegerOverflowVars& vars = ctx->GetVars<DragIntegerOverflowVars>();
+        ImGui::Begin("Test Window", NULL, ImGuiWindowFlags_NoSavedSettings);
+        ImGui::DragInt("Signed", &vars.S32, 1.0f, INT_MAX - 32, INT_MAX);
+        ImGui::DragScalar("Unsigned", ImGuiDataType_U32, &vars.U32, 0.125f);
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        DragIntegerOverflowVars& vars = ctx->GetVars<DragIntegerOverflowVars>();
+        ImGuiContext& g = *ctx->UiContext;
+        ctx->SetRef("Test Window");
+
+        // Overshoot INT_MAX, then reverse without releasing the mouse.
+        ctx->MouseMove("Signed");
+        ctx->MouseDown();
+        ctx->MouseTeleportToPos(g.IO.MousePos + ImVec2(8, 0));
+        IM_CHECK_EQ(vars.S32, INT_MAX);
+        ctx->MouseTeleportToPos(g.IO.MousePos - ImVec2(8, 0));
+        IM_CHECK_EQ(vars.S32, INT_MAX - 8);
+        ctx->MouseUp();
+
+        // Crossing the sign bit used to overflow when subtracting the two values as signed integers.
+        ctx->MouseMove("Unsigned");
+        ctx->MouseDown();
+        ctx->MouseTeleportToPos(g.IO.MousePos + ImVec2(8, 0));
+        IM_CHECK_EQ(vars.U32, 0x80000000u);
+        ctx->MouseTeleportToPos(g.IO.MousePos - ImVec2(8, 0));
+        IM_CHECK_EQ(vars.U32, 0x7FFFFFFFu);
+        ctx->MouseUp();
+    };
+
+    // ## Test logarithmic integer drags losing precision in the value -> ratio -> value round-trip.
+    // FIXME-TESTS: Missing a basic test.
+    t = IM_REGISTER_TEST(e, "widgets", "widgets_drag_logarithmic");
+    t->GuiFunc = [](ImGuiTestContext* ctx)
+    {
+        auto& vars = ctx->GenericVars;
+        ImGui::Begin("Test Window", NULL, ImGuiWindowFlags_NoSavedSettings);
+        ImGui::DragInt("Positive", &vars.Int1, 0.001f, 0, 1000000, "%d", ImGuiSliderFlags_Logarithmic);
+        ImGui::DragInt("Negative", &vars.Int2, 0.001f, -1000000, 0, "%d", ImGuiSliderFlags_Logarithmic);
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        auto& vars = ctx->GenericVars;
+        ctx->SetRef("Test Window");
+
+        // A tiny drag away from zero shouldn't move the value towards zero or jump to an endpoint.
+        vars.Int1 = 7;
+        vars.Int2 = -7;
+        ctx->ItemDragWithDelta("Positive", ImVec2(10, 0));
+        IM_CHECK_EQ(vars.Int1, 7);
+        ctx->ItemDragWithDelta("Negative", ImVec2(-10, 0));
+        IM_CHECK_EQ(vars.Int2, -7);
+    };
+#endif
+
 #if IMGUI_VERSION_NUM >= 19302
     // ## Test Drags WrapAround (#7749, #9612)
     t = IM_REGISTER_TEST(e, "widgets", "widgets_dragslider_wrap");
