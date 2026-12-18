@@ -655,7 +655,7 @@ void RegisterTests_Widgets(ImGuiTestEngine* e)
 
     // ## Test Sliders and Drags clamping values
     t = IM_REGISTER_TEST(e, "widgets", "widgets_dragslider_clamp");
-    struct ImGuiDragSliderVars { float DragValue = 0.0f; float DragMin = 0.0f; float DragMax = 1.0f; float SliderValue = 0.0f; float SliderMin = 0.0f; float SliderMax = 0.0f; float ScalarValue = 0.0f; void* ScalarMinP = NULL; void* ScalarMaxP = NULL; ImGuiSliderFlags Flags = ImGuiSliderFlags_None; };
+    struct ImGuiDragSliderVars { float DragValue = 0.0f; float DragMin = 0.0f; float DragMax = 1.0f; float SliderValue = 0.0f; float SliderMin = 0.0f; float SliderMax = 0.0f; float ScalarValue = 0.0f; void* ScalarMinP = NULL; void* ScalarMaxP = NULL; ImU32 U32Value = 0; ImGuiSliderFlags Flags = ImGuiSliderFlags_None; };
     t->SetVarsDataType<ImGuiDragSliderVars>();
     t->GuiFunc = [](ImGuiTestContext* ctx)
     {
@@ -665,6 +665,8 @@ void RegisterTests_Widgets(ImGuiTestEngine* e)
         ImGui::SliderFloat("Slider", &vars.SliderValue, vars.SliderMin, vars.SliderMax, format, vars.Flags);
         ImGui::DragFloat("Drag", &vars.DragValue, 1.0f, vars.DragMin, vars.DragMax, format, vars.Flags);
         ImGui::DragScalar("Scalar", ImGuiDataType_Float, &vars.ScalarValue, 1.0f, vars.ScalarMinP, vars.ScalarMaxP, NULL, vars.Flags);
+        const ImU32 u32_min = UINT_MAX - 2, u32_max = UINT_MAX;
+        ImGui::DragScalar("DragU32", ImGuiDataType_U32, &vars.U32Value, 4.0f, &u32_min, &u32_max);
         ImGui::End();
     };
     t->TestFunc = [](ImGuiTestContext* ctx)
@@ -824,6 +826,16 @@ void RegisterTests_Widgets(ImGuiTestEngine* e)
                     IM_CHECK_EQ(vars.ScalarValue, vars.DragMax);
             }
         }
+
+#if IMGUI_VERSION_NUM >= 19313
+        // Overflow on the first drag delta, starting at or below the minimum. Both should clamp to the maximum.
+        vars.U32Value = UINT_MAX - 2;
+        ctx->ItemDragWithDelta("DragU32", ImVec2(10, 0));
+        IM_CHECK_EQ(vars.U32Value, UINT_MAX);
+        vars.U32Value = UINT_MAX - 3;
+        ctx->ItemDragWithDelta("DragU32", ImVec2(10, 0));
+        IM_CHECK_EQ(vars.U32Value, UINT_MAX);
+#endif
     };
 
 #if IMGUI_VERSION_NUM >= 19302
