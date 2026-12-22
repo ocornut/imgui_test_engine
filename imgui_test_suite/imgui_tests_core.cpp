@@ -3787,21 +3787,24 @@ void RegisterTests_Window(ImGuiTestEngine* e)
                             IM_CHECK_EQ(window->Size, released_size);
                             IM_CHECK(!ImGui::IsWindowResizingManual(window));
                         }
-        // Left/top borders must remain reachable when shrinking a window extending beyond the viewport.
+
+        // Left/top borders must remain reachable when shrinking a window extending beyond the work area.
+        const ImVec2 work_pos = ctx->GetMainMonitorWorkPos();
+        const ImRect work_rect(work_pos, work_pos + ctx->GetMainMonitorWorkSize());
         vars.Anchored = vars.Square = false;
         for (int axis = 0; axis < 2; axis++)
         {
             vars.Mask = (axis == 0) ? (1 << ImGuiDir_Left) : (1 << ImGuiDir_Up);
-            ImGuiViewport* viewport = ImGui::GetMainViewport();
-            ImVec2 pos = viewport->WorkPos + ImVec2(300, 250);
-            pos[axis] = viewport->WorkPos[axis] + viewport->WorkSize[axis] - 40.0f;
+            ImVec2 pos = work_rect.Min + ImVec2(300, 250);
+            pos[axis] = work_rect.Max[axis] - 40.0f;
             ImGui::SetWindowPos(window, pos);
             ImGui::SetWindowSize(window, ImVec2(240, 200));
             ctx->Yield(2);
             const ImGuiKey key = (axis == 0) ? ImGuiKey_GamepadDpadRight : ImGuiKey_GamepadDpadDown;
             ctx->KeyDown(key);
             ctx->SleepNoSkip(0.5f, 1.0f / 60.0f);
-            IM_CHECK_LT(window->Pos[axis], viewport->WorkPos[axis] + viewport->WorkSize[axis]);
+            IM_CHECK_GT(window->Pos[axis], pos[axis]);
+            IM_CHECK_LT(window->Pos[axis], work_rect.Max[axis]);
             const ImVec2 clamped_size = window->Size;
             ctx->Yield(4);
             IM_CHECK_EQ(window->Size, clamped_size);

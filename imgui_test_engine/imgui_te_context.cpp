@@ -702,6 +702,7 @@ ImGuiID ImGuiTestContext::GetIDByPtr(void* p, ImGuiTestRef seed_ref)
 }
 #endif
 
+// FIXME: This is where ImGuiViewportFlags_IsPlatformMonitor / ImGuiViewportFlags_IsPlatformMonitor could be used in core lib.
 ImVec2 ImGuiTestContext::GetMainMonitorWorkPos()
 {
 #ifdef IMGUI_HAS_VIEWPORT
