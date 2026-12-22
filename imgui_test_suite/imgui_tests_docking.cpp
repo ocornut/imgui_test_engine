@@ -1667,20 +1667,28 @@ void RegisterTests_Docking(ImGuiTestEngine* e)
         IM_CHECK(ctx->WindowIsUndockedOrStandalone(window1));   // Undocked window
     };
 
-    // ## Test undocking window from dockspace covering entire window.
+    // ## Test size limits when undocking large windows.
     t = IM_REGISTER_TEST(e, "docking", "docking_undock_large");
     t->GuiFunc = [](ImGuiTestContext* ctx)
     {
+        auto& vars = ctx->GenericVars;
         ImGuiID dockspace_id = ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
         ImGui::SetNextWindowDockID(dockspace_id, ImGuiCond_Appearing);
         ImGui::Begin("Window 1", NULL, ImGuiWindowFlags_NoSavedSettings);
         ImGui::Text("This is window 1");
         ImGui::End();
+        if (vars.Step == 1)
+        {
+            ImGui::Begin("Window 2", NULL, ImGuiWindowFlags_NoSavedSettings);
+            ImGui::End();
+        }
     };
     t->TestFunc = [](ImGuiTestContext* ctx)
     {
+        auto& vars = ctx->GenericVars;
+        ImGuiIO& io = ImGui::GetIO();
         ImGuiViewport* main_viewport = ImGui::GetMainViewport();
-        const ImGuiPlatformMonitor* monitor = ImGui::GetViewportPlatformMonitor(main_viewport);
+        const ImGuiPlatformMonitor monitor = *ImGui::GetViewportPlatformMonitor(main_viewport);
         ImGuiWindow* window = ctx->GetWindowByRef("Window 1");
         IM_CHECK(window->DockNode != NULL);
 
@@ -1693,13 +1701,35 @@ void RegisterTests_Docking(ImGuiTestEngine* e)
 
         ImVec2 expect_size;
         ImVec2 min_size = main_viewport->Size * ImVec2(0.90f, 0.90f);
-        if (ctx->UiContext->IO.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
-            expect_size = ImMin(ImMax(window->Size, min_size), monitor->WorkSize);  // Viewport can be bigger than main viewport, but no larger than containing monitor
+        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+            expect_size = ImMin(ImMax(window->Size, min_size), monitor.WorkSize);   // Viewport can be bigger than main viewport, but no larger than containing monitor
         else
             expect_size = min_size;                                                 // Always smaller than main viewport
 
         IM_CHECK(window->Size.x <= expect_size.x);
         IM_CHECK(window->Size.y <= expect_size.y);
+
+#if IMGUI_VERSION_NUM >= 19312
+        // Undock a full-width tab from a secondary viewport. Removing the tab clears window->Viewport.
+        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+        {
+            io.ConfigViewportsNoAutoMerge = true;
+            ctx->WindowMove("Window 1", monitor.WorkPos + ImVec2(0.0f, monitor.WorkSize.y * 0.1f));
+            ctx->WindowResize("Window 1", ImVec2(monitor.WorkSize.x, monitor.WorkSize.y * 0.5f));
+            vars.Step = 1;
+            ctx->Yield(2);
+            ctx->DockInto("Window 2", "Window 1");
+            ImGuiWindow* window_2 = ctx->GetWindowByRef("Window 2");
+            IM_CHECK(window_2->DockIsActive && window_2->RootWindowDockTree->ViewportOwned);
+            IM_CHECK_EQ(window_2->Size.x, monitor.WorkSize.x);
+            const float height = window_2->Size.y;
+
+            ctx->UndockWindow("Window 2");
+            IM_CHECK(ctx->WindowIsUndockedOrStandalone(window_2));
+            IM_CHECK_EQ(window_2->Size.x, ImTrunc(monitor.WorkSize.x * 0.90f));
+            IM_CHECK_EQ(window_2->Size.y, height);
+        }
+#endif
     };
 
     // ## Test that undocking a whole _node_ doesn't lose/reset size
