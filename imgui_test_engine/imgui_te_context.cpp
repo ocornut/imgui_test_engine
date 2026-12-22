@@ -1833,6 +1833,8 @@ static void FocusOrMakeClickableAtPos(ImGuiTestContext* ctx, ImGuiWindow* window
 
     for (int attempts = 0; attempts < 2; attempts++)
     {
+        ctx->MouseSetViewport(window); // Test for obstructions in the target viewport.
+
         // Avoid unnecessary focus
         // While this is generally desirable and much more consistent with user behavior,
         // it make test-engine behavior a little less deterministic.

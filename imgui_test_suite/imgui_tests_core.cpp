@@ -8670,6 +8670,10 @@ void RegisterTests_TestEngine(ImGuiTestEngine* e)
         auto& vars = ctx->GenericVars;
         static float& time_to_end_overlay = vars.Float1;
 
+#ifdef IMGUI_HAS_VIEWPORT
+        // Make MouseMove() cross viewports even when running this test in isolation.
+        ImGui::GetIO().ConfigViewportsNoAutoMerge = true;
+#endif
         ImGuiViewport* viewport = ImGui::GetMainViewport();
 
         // Drawing
@@ -8702,8 +8706,15 @@ void RegisterTests_TestEngine(ImGuiTestEngine* e)
     t->TestFunc = [](ImGuiTestContext* ctx)
     {
         ctx->ItemClick("//Test Window/Launch");
-        //ImGuiWindow* window = ctx->GetWindowByRef("//Overlay");
-        ctx->MouseMove("//Overlay"); // FIXME: 2026-05-15: This test is rather fragile because of both checks inside the Overlay window. e.g. Currently fails if run after "nav_focus_api"
+#ifdef IMGUI_HAS_VIEWPORT
+        if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+        {
+            ImGuiWindow* overlay = ctx->GetWindowByRef("//Overlay");
+            IM_CHECK(overlay && overlay->Viewport != ctx->UiContext->MouseViewport);
+        }
+#endif
+        ctx->MouseMove("//Overlay");
+        IM_CHECK(ctx->GenericVars.ShowWindow1);
         ctx->MouseClick();
     };
 
