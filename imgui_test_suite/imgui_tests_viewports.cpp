@@ -808,6 +808,41 @@ void RegisterTests_Viewports(ImGuiTestEngine* e)
     };
 #endif
 
+#if IMGUI_VERSION_NUM >= 19312
+    // Undocking a single-window node doesn't leave parent viewport stuck with _NoInputs. (#9659)
+    t = IM_REGISTER_TEST(e, "viewport", "viewport_owner_change_4");
+    t->GuiFunc = [](ImGuiTestContext* ctx)
+    {
+        const char* names[] = { "Window 1", "Window 2", "Window 3" };
+        for (const char* name : names)
+        {
+            ImGui::SetNextWindowSize(ImVec2(300, 300), ImGuiCond_FirstUseEver);
+            ImGui::Begin(name, NULL, ImGuiWindowFlags_NoSavedSettings);
+            ImGui::Button("Button");
+            ImGui::End();
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ctx->DockClear("Window 1", "Window 2", "Window 3", NULL);
+        ImGuiViewport* main_viewport = ImGui::GetMainViewport();
+        ctx->WindowMove("Window 1", main_viewport->Pos + ImVec2(main_viewport->Size.x, 0.0f));
+        ctx->DockInto("Window 2", "Window 1", ImGuiDir_Down);
+        ctx->DockInto("Window 3", "Window 2", ImGuiDir_Right);
+        ImGuiWindow* window_1 = ctx->GetWindowByRef("Window 1");
+        ImGuiWindow* window_3 = ctx->GetWindowByRef("Window 3");
+        ImGuiViewport* viewport = window_1->Viewport;
+        IM_CHECK(viewport != main_viewport && viewport == window_3->Viewport);
+        IM_CHECK(window_1->DockNode != NULL);
+        ctx->UndockNode(window_1->DockNode->ID);
+        IM_CHECK(ctx->WindowIsUndockedOrStandalone(window_1));
+        IM_CHECK(window_1->Viewport != viewport);
+        IM_CHECK(window_3->Viewport == viewport);
+        IM_CHECK((viewport->Flags & ImGuiViewportFlags_NoInputs) == 0);
+        ctx->ItemClick("//Window 3/Button");
+    };
+#endif
+
 #else
     IM_UNUSED(e);
 #endif
